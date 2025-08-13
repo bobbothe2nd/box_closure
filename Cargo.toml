@@ -1,0 +1,12 @@
+[package]
+name = "box_closure"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88.0"
+description = "Simple closure wrappers with no dependencies"
+license = "MIT"
+documentation = "https://docs.rs/box_closure"
+keywords = ["no-alloc", "closures", "embedded", "heapless", "function-pointers"]
+categories = ["no-std::no-alloc", "embedded", "caching", "data-structures"]
+repository = "https://github.com/bobbothe2nd/box_closure"
+readme = "README.md"
