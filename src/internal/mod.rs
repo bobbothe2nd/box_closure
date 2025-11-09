@@ -35,26 +35,31 @@ pub struct Align64<const N: usize>([u8; N]);
 
 /// Trait to generalize buffer types with different alignments
 pub trait Buffer {
+    fn copy_bytes<T>(bytes: T) -> Self;
     fn as_ptr(&self) -> *const u8;
     fn as_mut_ptr(&mut self) -> *mut u8;
-    fn align() -> usize;
-    fn size() -> usize;
 }
 
 macro_rules! impl_buffer {
     ($ty:ident) => {
         impl<const N: usize> Buffer for $ty<N> {
+            fn copy_bytes<T>(bytes: T) -> Self {
+                const {
+                    assert!(size_of::<T>() < size_of::<Self>());
+                }
+
+                let mut zero = unsafe { ::core::mem::zeroed::<Self>() };
+                let ptr = zero.as_mut_ptr().cast::<T>();
+                unsafe { ptr.write(bytes); }
+                zero
+            }
+
             fn as_ptr(&self) -> *const u8 {
                 self.0.as_ptr()
             }
+
             fn as_mut_ptr(&mut self) -> *mut u8 {
                 self.0.as_mut_ptr()
-            }
-            fn align() -> usize {
-                align_of::<Self>()
-            }
-            fn size() -> usize {
-                N
             }
         }
     };
@@ -70,7 +75,7 @@ impl_buffer!(Align32);
 /// A fixed-capacity inline function wrapper without allocation.
 ///
 /// `OpaqueFn<'a, A, R, N>` can store any closure or function pointer
-/// that implements `Fn(A) -> R` and fits into a buffer of size `N` bytes.
+/// that implements `Fn(A) -> R` and fits into a buffer of type `B`.
 ///
 /// # Note
 /// 
@@ -93,7 +98,7 @@ impl<'a, A, R, B: Buffer> OpaqueFn<'a, A, R, B> {
     /// 
     /// Panics if:
     /// 
-    /// - The size of `F` exceeds the buffer size `N`.
+    /// - The size of `F` exceeds the buffer `B`.
     /// - The alignment of `F` exceeds the alignment of the buffer.
     pub fn new<F>(f: F) -> Self
     where
@@ -116,12 +121,12 @@ impl<'a, A, R, B: Buffer> OpaqueFn<'a, A, R, B> {
             }
         }
 
-        assert!(size_of::<F>() <= B::size(), "OpaqueFn too large for buffer");
-        assert!(align_of::<F>() <= B::align(), "OpaqueFn alignment too large for buffer");
+        const {
+            assert!(size_of::<F>() <= size_of::<B>(), "OpaqueFn too large for buffer");
+            assert!(align_of::<F>() <= align_of::<B>(), "OpaqueFn alignment too large for buffer");
+        }
 
-        let mut buf = core::mem::MaybeUninit::<B>::uninit();
-        unsafe { ptr::write(buf.as_mut_ptr().cast::<F>(), f); }
-        let buf = unsafe { buf.assume_init() };
+        let buf = B::copy_bytes(f);
 
         Self {
             buf: ManuallyDrop::new(buf),
@@ -140,7 +145,7 @@ impl<'a, A, R, B: Buffer> OpaqueFn<'a, A, R, B> {
 
 impl<A, R, B: Buffer> Drop for OpaqueFn<'_, A, R, B> {
     fn drop(&mut self) {
-        // Safety: drop manually now, but ensure no borrows exist to closure fields
+        // SAFETY: drop manually now, but ensure no borrows exist to closure fields
         unsafe {
             (self.drop_fn)(self.buf.as_mut_ptr());
             ManuallyDrop::drop(&mut self.buf);
@@ -150,14 +155,14 @@ impl<A, R, B: Buffer> Drop for OpaqueFn<'_, A, R, B> {
 
 /// A fixed-capacity inline function wrapper without allocation.
 ///
-/// `OpaqueFn<'a, A, R, N>` can store any closure or function pointer
-/// that implements `Fn(A) -> R` and fits into a buffer of size `N` bytes.
+/// `OpaqueFnMut<'a, A, R, B>` can store any closure or function pointer
+/// that implements `FnMut(A) -> R` and fits into a buffer of type `B`.
 ///
 /// # Note
 /// 
 /// Use `call` method to invoke the stored callable.
 ///
-/// This is intended as a no-alloc alternative to `Box<dyn Fn(A) -> R>`.
+/// This is intended as a no-alloc alternative to `Box<dyn FnMut(A) -> R>`.
 #[derive(Debug)]
 #[repr(C)]
 pub struct OpaqueFnMut<'a, A, R, B: Buffer> {
@@ -168,13 +173,13 @@ pub struct OpaqueFnMut<'a, A, R, B: Buffer> {
 }
 
 impl<'a, A, R, B: Buffer> OpaqueFnMut<'a, A, R, B> {
-    /// Constructs a new `OpaqueFnOnce` wrapping the given callable `f`.
+    /// Constructs a new `OpaqueFnMut` wrapping the given callable `f`.
     ///
     /// # Panics
     /// 
     /// Panics if:
     /// 
-    /// - The size of `F` exceeds the buffer size `N`.
+    /// - The size of `F` exceeds the capacity of `B`.
     /// - The alignment of `F` exceeds the alignment of the buffer.
     pub fn new<F>(f: F) -> Self
     where
@@ -195,12 +200,12 @@ impl<'a, A, R, B: Buffer> OpaqueFnMut<'a, A, R, B> {
             unsafe { ptr::drop_in_place(ptr.cast::<F>()) };
         }
 
-        assert!(size_of::<F>() <= B::size(), "OpaqueFn too large for buffer");
-        assert!(align_of::<F>() <= B::align(), "OpaqueFn alignment too large for buffer");
+        const {
+            assert!(size_of::<F>() <= size_of::<B>(), "OpaqueFn too large for buffer");
+            assert!(align_of::<F>() <= align_of::<B>(), "OpaqueFn alignment too large for buffer");
+        }
 
-        let mut buf = core::mem::MaybeUninit::<B>::uninit();
-        unsafe { ptr::write(buf.as_mut_ptr().cast::<F>(), f) };
-        let buf = unsafe { buf.assume_init() };
+        let buf = B::copy_bytes(f);
 
         Self {
             buf: ManuallyDrop::new(buf),
@@ -212,7 +217,7 @@ impl<'a, A, R, B: Buffer> OpaqueFnMut<'a, A, R, B> {
 
     /// Invokes the stored callable with argument `a`.
     #[inline]
-    pub fn call<'call>(&self, a: A) -> R where A: 'call {
+    pub fn call<'call>(&self, a: A) -> R where A: 'call, 'call: 'a {
         (self.call_fn)(self.buf.as_ptr(), a)
     }
 }
@@ -229,14 +234,14 @@ impl<A, R, B: Buffer> Drop for OpaqueFnMut<'_, A, R, B> {
 
 /// A fixed-capacity inline function wrapper without allocation.
 ///
-/// `OpaqueFn<'a, A, R, N>` can store any closure or function pointer
-/// that implements `Fn(A) -> R` and fits into a buffer of size `N` bytes.
+/// `OpaqueFnOnce<'a, A, R, B>` can store any closure or function pointer
+/// that implements `FnOnce(A) -> R` and fits into a buffer of type `B`.
 ///
 /// # Note
 /// 
 /// Use `call` method to invoke the stored callable.
 ///
-/// This is intended as a no-alloc alternative to `Box<dyn Fn(A) -> R>`.
+/// This is intended as a no-alloc alternative to `Box<dyn FnOnce(A) -> R>`.
 #[derive(Debug)]
 #[repr(C)]
 pub struct OpaqueFnOnce<'a, A, R, B: Buffer> {
@@ -253,7 +258,7 @@ impl<'a, A, R, B: Buffer> OpaqueFnOnce<'a, A, R, B> {
     /// 
     /// Panics if:
     /// 
-    /// - The size of `F` exceeds the buffer size `N`.
+    /// - The size of `F` exceeds the capacity of `B`.
     /// - The alignment of `F` exceeds the alignment of the buffer.
     pub fn new<F>(f: F) -> Self
     where
@@ -276,12 +281,12 @@ impl<'a, A, R, B: Buffer> OpaqueFnOnce<'a, A, R, B> {
             unsafe { ptr::drop_in_place(ptr.cast::<F>()) };
         }
 
-        assert!(size_of::<F>() <= B::size());
-        assert!(align_of::<F>() <= B::align());
+        const {
+            assert!(size_of::<F>() <= size_of::<B>());
+            assert!(align_of::<F>() <= align_of::<B>());
+        }
 
-        let mut buf = core::mem::MaybeUninit::<B>::uninit();
-        unsafe { ptr::write(buf.as_mut_ptr().cast::<F>(), f) };
-        let buf = unsafe { buf.assume_init() };
+        let buf = B::copy_bytes(f);
 
         Self {
             buf: ManuallyDrop::new(buf),
@@ -296,10 +301,10 @@ impl<'a, A, R, B: Buffer> OpaqueFnOnce<'a, A, R, B> {
         let f = self.call_fn;
         let result = f(self.buf.as_ptr(), a);
 
-        // Mark the buffer as already dropped, so Drop impl doesn't double-drop
+        // ignore drop by write
         unsafe { core::ptr::write_bytes(&raw mut self.buf, 0, 1) };
 
-        // Forget self so Drop doesn't run
+        // forget self to prevent drop
         core::mem::forget(self);
 
         result

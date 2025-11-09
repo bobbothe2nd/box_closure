@@ -10,7 +10,7 @@
 //! replaces the need to box closures, instead allowing you to wrap them in `OpaqueFn`,
 //! `OpaqueFnMut`, or `OpaqueFnOnce` types to stop `rustc` from complaining about opaque types.
 //! 
-//! By being more opaque, `box_closure` stops opaque type related compiler errors.
+//! By being more opaque, `box_closure` stops opaque type compiler errors when dispatching closures.
 
 #![forbid(clippy::all)]
 #![forbid(clippy::pedantic)]
